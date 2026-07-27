@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+  <meta charset="UTF-8">
+  <title>Raiku Lambda</title>
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #020402;
+      overflow: hidden;
+      font-family: 'Courier New', monospace;
+    }
+
+    canvas {
+      display: block;
+      user-select: none;
+      -webkit-user-drag: none;
+      pointer-events: auto;
+      outline: none;
+    }
+
+    .hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .corner {
+      position: absolute;
+      width: 70px;
+      height: 70px;
+      opacity: 0.55;
+    }
+
+    .corner svg {
+      width: 100%;
+      height: 100%;
+    }
+
+    .tl {
+      top: 18px;
+      left: 18px;
+    }
+
+    .tr {
+      top: 18px;
+      right: 18px;
+      transform: scaleX(-1);
+    }
+
+    .bl {
+      bottom: 18px;
+      left: 18px;
+      transform: scaleY(-1);
+    }
+
+    .br {
+      bottom: 18px;
+      right: 18px;
+      transform: scale(-1, -1);
+    }
+
+    .label {
+      position: absolute;
+      color: #8cff33;
+      letter-spacing: 3px;
+      font-size: 11px;
+      text-transform: uppercase;
+      opacity: 0.75;
+    }
+
+    .label.top-left {
+      top: 32px;
+      left: 100px;
+    }
+
+    .label small {
+      display: block;
+      color: #5fae2b;
+      font-size: 9px;
+      letter-spacing: 2px;
+      margin-top: 4px;
+    }
+
+    .vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 40%, rgba(0, 0, 0, 0.75) 100%);
+    }
+
+    .scanline {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0.04;
+      background: repeating-linear-gradient(0deg, #8cff33 0px, transparent 1px, transparent 3px);
+    }
+
+    #loading {
+      position: fixed;
+      inset: 0;
+      background: #020402;
+      z-index: 50;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #8cff33;
+      font-family: 'Courier New', monospace;
+      letter-spacing: 2px;
+    }
+
+    #loading .bar {
+      width: 320px;
+      height: 4px;
+      background: #0e2410;
+      margin-top: 0;
+      overflow: hidden;
+    }
+
+    #loading .fill {
+      height: 100%;
+      width: 0%;
+      background: #8cff33;
+      box-shadow: 0 0 8px #8cff33;
+      transition: width 0.15s;
+    }
+
+    #loading .pct {
+      margin-top: 10px;
+      font-size: 11px;
+      opacity: 0.7;
+    }
+
+    #loading .err {
+      margin-top: 16px;
+      font-size: 11px;
+      color: #ff5c5c;
+      max-width: 420px;
+      text-align: center;
+      line-height: 1.6;
+      opacity: 0;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div id="loading">
+    <div class="bar">
+      <div class="fill" id="fill"></div>
+    </div>
+    <div class="pct" id="pct">0%</div>
+    <div class="err" id="err">
+      Không tải được model. Nếu bạn đang mở file này trực tiếp (file://), trình duyệt
+      sẽ chặn việc đọc file .glb cạnh nó. Hãy chạy một local server trong thư mục chứa
+      3 file (html + 2 glb), ví dụ: npx serve . hoặc python3 -m http.server,
+      rồi mở qua http://localhost.
+    </div>
+  </div>
+
+  <div id="stage"></div>
+
+
+
+  <div class="scanline"></div>
+  <div class="vignette"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+  <script>
+    (function () {
+      const stage = document.getElementById('stage');
+      const loadingEl = document.getElementById('loading');
+      const fillEl = document.getElementById('fill');
+      const pctEl = document.getElementById('pct');
+      const errEl = document.getElementById('err');
+      const W = () => window.innerWidth;
+      const H = () => window.innerHeight;
+
+      const scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x03110a, 0.008);
+
+      const camera = new THREE.PerspectiveCamera(42, W() / H(), 0.5, 2000);
+      camera.position.set(0, 30, 75); // Better initial perspective
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(W(), H());
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.3)); // Optimized pixel ratio (smooth performance)
+      renderer.setClearColor(0x03110a, 1);
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.15;
+      renderer.physicallyCorrectLights = true;
+      stage.appendChild(renderer.domElement);
+
+      // Prevent default drag and drop ghosting and selection which lags the canvas
+      renderer.domElement.addEventListener('dragstart', (e) => e.preventDefault());
+      renderer.domElement.addEventListener('selectstart', (e) => e.preventDefault());
+
+      // ---------- custom third-person camera controls (mouse drag) ----------
+      let isDragging = false;
+      let previousMousePosition = { x: 0, y: 0 };
+      let camYaw = 0; // Relative rotation around Y axis to boat heading
+      let camPitch = 0.35; // Relative vertical pitch (angle from horizon)
+
+      renderer.domElement.addEventListener('mousedown', (e) => {
+        isDragging = true;
+        previousMousePosition = { x: e.clientX, y: e.clientY };
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!isDragging) return;
+        const deltaX = e.clientX - previousMousePosition.x;
+        const deltaY = e.clientY - previousMousePosition.y;
+
+        camYaw -= deltaX * 0.005;
+        camPitch = Math.max(0.05, Math.min(1.2, camPitch + deltaY * 0.005));
+
+        previousMousePosition = { x: e.clientX, y: e.clientY };
+      });
+
+      window.addEventListener('mouseup', () => {
+        isDragging = false;
+      });
+
+      // Touch support for dragging camera
+      renderer.domElement.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 1) {
+          isDragging = true;
+          previousMousePosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        }
+      }, { passive: true });
+
+      window.addEventListener('touchmove', (e) => {
+        if (!isDragging || e.touches.length !== 1) return;
+        const deltaX = e.touches[0].clientX - previousMousePosition.x;
+        const deltaY = e.touches[0].clientY - previousMousePosition.y;
+
+        camYaw -= deltaX * 0.008;
+        camPitch = Math.max(0.05, Math.min(1.2, camPitch + deltaY * 0.008));
+
+        previousMousePosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      }, { passive: true });
+
+      window.addEventListener('touchend', () => {
+        isDragging = false;
+      });
+
+      // ---------- lights: neutral key + green/cyan neon wash ----------
+      scene.add(new THREE.HemisphereLight(0x2a5c33, 0x020604, 1.1));
+      const sun = new THREE.DirectionalLight(0xdfffe0, 1.6);
+      sun.position.set(-30, 40, 20);
+      scene.add(sun);
+
+
+      const glowB = new THREE.PointLight(0x33ffcc, 4, 100, 2);
+      glowB.position.set(-25, 14, -15);
+      scene.add(glowB);
+
+      // ---------- postprocessing: bloom (half-res for performance) ----------
+      const composer = new THREE.EffectComposer(renderer);
+      composer.addPass(new THREE.RenderPass(scene, camera));
+      const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(W() / 2, H() / 2), 0.5, 0.4, 0.25);
+      composer.addPass(bloomPass);
+
+      function showLoadError(item, error) {
+        errEl.style.opacity = '1';
+        const cleanMsg = error ? (error.message || String(error)) : 'Unknown error';
+        errEl.innerHTML = `<span style="color:#ff8888; font-weight:bold;">[LỖI TẢI TÀI NGUYÊN - ${item.toUpperCase()}]:</span> ${cleanMsg}<br><br>` + errEl.innerHTML;
+        console.error(`[Error Loading ${item}]:`, error);
+      }
+
+      // ---------- unhandled errors ----------
+      window.onerror = function (message, source, lineno, colno, error) {
+        showLoadError('JS Runtime', `${message} at ${source}:${lineno}`);
+      };
+
+      // ---------- loading manager ----------
+      const manager = new THREE.LoadingManager();
+      manager.onProgress = (url, loaded, total) => {
+        const pct = Math.min(100, Math.round((loaded / total) * 100));
+        fillEl.style.width = pct + '%';
+        pctEl.textContent = pct + '%';
+      };
+      manager.onError = (url) => {
+        showLoadError('Manager Asset', `Failed to load resource: ${url}`);
+      };
+
+      const loader = new THREE.GLTFLoader(manager);
+
+      let boat = null, oceanGroup = new THREE.Group(), oceanMixers = [];
+      let oceanSize = { x: 55, z: 55 };
+      scene.add(oceanGroup);
+      let boatReady = false, oceanReady = false, lighthouseReady = false, dragonReady = false;
+      let lighthouse = null, beamPivot = null, lighthouseHeight = 0;
+      let dragon = null, dragonMixer = null;
+
+      // ---------- floating notched hexagons (from raiku_kappa) ----------
+      const HEX_COUNT = 200;
+      const hexRadius = 0.5;
+      const hexShape = new THREE.Shape();
+      const hexPts = [];
+      for (let i = 0; i < 6; i++) {
+        const angle = (i * Math.PI) / 3;
+        hexPts.push(new THREE.Vector2(Math.cos(angle) * hexRadius, Math.sin(angle) * hexRadius));
+      }
+      // Notched hexagon shape (one vertex goes to center)
+      hexShape.moveTo(hexPts[2].x, hexPts[2].y);
+      hexShape.lineTo(hexPts[1].x, hexPts[1].y);
+      hexShape.lineTo(hexPts[0].x, hexPts[0].y);
+      hexShape.lineTo(hexPts[5].x, hexPts[5].y);
+      hexShape.lineTo(hexPts[4].x, hexPts[4].y);
+      hexShape.lineTo(0, 0); // The notch
+      hexShape.lineTo(hexPts[3].x, hexPts[3].y);
+      hexShape.lineTo(hexPts[2].x, hexPts[2].y);
+
+      const hexGeo = new THREE.ShapeGeometry(hexShape);
+      const hexMat = new THREE.MeshBasicMaterial({
+        color: 0x3a5c00,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      const instancedHex = new THREE.InstancedMesh(hexGeo, hexMat, HEX_COUNT);
+      instancedHex.frustumCulled = false;
+
+      // Store per-instance random offsets for individual drifting animation
+      const hexOffsets = new Float32Array(HEX_COUNT * 4); // x, y, z, phase
+      const hexBasePos = [];
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < HEX_COUNT; i++) {
+        const bx = (Math.random() - 0.5) * 340;
+        const by = Math.random() * 90 + 8; // Float between y=8 and y=98
+        const bz = (Math.random() - 0.5) * 340;
+        const phase = Math.random() * Math.PI * 2;
+        hexOffsets[i * 4] = bx;
+        hexOffsets[i * 4 + 1] = by;
+        hexOffsets[i * 4 + 2] = bz;
+        hexOffsets[i * 4 + 3] = phase;
+        hexBasePos.push({ bx, by, bz, phase });
+
+        dummy.position.set(bx, by, bz);
+        dummy.rotation.set(
+          Math.random() * Math.PI * 2,
+          Math.random() * Math.PI * 2,
+          Math.random() * Math.PI * 2
+        );
+        const scale = (Math.random() * 2.5 + 1.0) * 4.0; // large enough to be visible in world scale
+        dummy.scale.setScalar(scale);
+        dummy.updateMatrix();
+        instancedHex.setMatrixAt(i, dummy.matrix);
+      }
+      instancedHex.instanceMatrix.needsUpdate = true;
+      scene.add(instancedHex);
+
+      function tryHideLoading() {
+        if (boatReady && oceanReady && lighthouseReady && dragonReady) {
+          loadingEl.style.transition = 'opacity 0.5s';
+          loadingEl.style.opacity = '0';
+          setTimeout(() => loadingEl.style.display = 'none', 550);
+        }
+      }
+
+      function centerAndScale(object3d, targetSize) {
+        const box = new THREE.Box3().setFromObject(object3d);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const maxDim = Math.max(size.x, size.y, size.z);
+        const scale = targetSize / maxDim;
+        object3d.scale.setScalar(scale);
+        const box2 = new THREE.Box3().setFromObject(object3d);
+        object3d.position.x -= (box2.min.x + box2.max.x) / 2;
+        object3d.position.z -= (box2.min.z + box2.max.z) / 2;
+        object3d.position.y -= box2.min.y;
+        return { scale, size };
+      }
+
+      function tintMaterials(root, tint) {
+        root.traverse((n) => {
+          if (n.isMesh && n.material) {
+            const mats = Array.isArray(n.material) ? n.material : [n.material];
+            mats.forEach((m) => {
+              if (m.color) m.color.lerp(new THREE.Color(tint), 0.12);
+              if ('envMapIntensity' in m) m.envMapIntensity = 1.2;
+              m.needsUpdate = true;
+            });
+          }
+        });
+      }
+
+      // ---------- load ocean ----------
+      loader.load('./ocean_wave.glb', (gltf) => {
+        const baseOcean = gltf.scene;
+        // Scale it back to the original wave tile size (55)
+        const { size } = centerAndScale(baseOcean, 55);
+        oceanSize.x = size.x;
+        oceanSize.z = size.z;
+
+        // Create a 5x5 grid of ocean tiles (25 tiles total)
+        for (let ix = -2; ix <= 2; ix++) {
+          for (let iz = -2; iz <= 2; iz++) {
+            // Use SkeletonUtils to clone the skinned mesh and bones correctly
+            const clone = THREE.SkeletonUtils.clone(baseOcean);
+
+            // Tile them by offsetting based on their exact bounding box size
+            clone.position.x = ix * size.x;
+            clone.position.z = iz * size.z;
+            clone.position.y = -2; // Keep previous height level
+
+            tintMaterials(clone, 0x0a2a3a);
+            oceanGroup.add(clone);
+
+            if (gltf.animations && gltf.animations.length) {
+              const mixer = new THREE.AnimationMixer(clone);
+              const action = mixer.clipAction(gltf.animations[0]);
+              action.play();
+              oceanMixers.push({ mixer, tile: clone });
+            }
+          }
+        }
+        oceanReady = true;
+        tryHideLoading();
+      }, undefined, (e) => { showLoadError('Ocean Wave GLB', e); });
+
+      // ---------- load boat ----------
+      loader.load('./boat_4c.glb', (gltf) => {
+        boat = gltf.scene;
+        centerAndScale(boat, 26);
+        tintMaterials(boat, 0x274d29);
+        scene.add(boat);
+        boatReady = true;
+        tryHideLoading();
+      }, undefined, (e) => { showLoadError('Boat GLB', e); });
+
+      // ---------- load lighthouse ----------
+      loader.load('./the_lighthouse.glb', (gltf) => {
+        lighthouse = gltf.scene;
+
+        // Scale lighthouse to make it tall and prominent
+        centerAndScale(lighthouse, 70);
+
+        // Calculate final size bounding box to locate top of lighthouse
+        const box = new THREE.Box3().setFromObject(lighthouse);
+        const lhSize = new THREE.Vector3();
+        box.getSize(lhSize);
+        lighthouseHeight = lhSize.y;
+
+        // Tint materials matching the synthwave environment tint
+        tintMaterials(lighthouse, 0x274d29);
+
+        // Position it in the ocean
+        lighthouse.position.set(0, -2, -180);
+        scene.add(lighthouse);
+
+        // Create the volumetric rotating beam at the top
+        beamPivot = new THREE.Group();
+        // The top of the lighthouse is around lighthouseHeight
+        beamPivot.position.set(0, lighthouseHeight * 0.88, 0);
+        lighthouse.add(beamPivot);
+
+        // Volumetric cylinder beam geometry (oriented along +Z axis)
+        const beamLength = 220;
+        const beamGeom = new THREE.CylinderGeometry(0.5, 14, beamLength, 32, 1, true);
+        // Shift geometry so the narrow end is at the origin, and extend along Y axis
+        beamGeom.translate(0, beamLength / 2, 0);
+        // Rotate so it extends along +Z
+        beamGeom.rotateX(Math.PI / 2);
+
+        const beamMat = new THREE.MeshBasicMaterial({
+          color: 0x33ffcc,
+          transparent: true,
+          opacity: 0.3,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        const beamMesh = new THREE.Mesh(beamGeom, beamMat);
+        beamPivot.add(beamMesh);
+
+        // Add a real spotlight pointing in the same direction
+        const spotLight = new THREE.SpotLight(0x33ffcc, 12, 300, Math.PI / 8, 0.4, 1);
+        spotLight.position.set(0, 0, 0);
+        const spotTarget = new THREE.Object3D();
+        spotTarget.position.set(0, 0, 100);
+        beamPivot.add(spotTarget);
+        spotLight.target = spotTarget;
+        beamPivot.add(spotLight);
+
+        lighthouseReady = true;
+        tryHideLoading();
+      }, undefined, (e) => { showLoadError('Lighthouse GLB', e); });
+
+      // ---------- load dragon ----------
+      loader.load('./dragon_boss_dark.glb', (gltf) => {
+        dragon = gltf.scene;
+
+        // Scale the dragon to be large and epic in the sky
+        centerAndScale(dragon, 55);
+
+        // Tint materials matching the environment
+        tintMaterials(dragon, 0x274d29);
+
+        // Add a glowing neon pink light to the dragon to make it highly visible in the fog
+        const dragonLight = new THREE.PointLight(0xff3399, 18, 100, 1.5);
+        dragonLight.position.set(0, 5, 0); // Position slightly above/inside the body
+        dragon.add(dragonLight);
+
+        scene.add(dragon);
+
+        if (gltf.animations && gltf.animations.length) {
+          dragonMixer = new THREE.AnimationMixer(dragon);
+          const action = dragonMixer.clipAction(gltf.animations[0]);
+          action.play();
+        }
+
+        dragonReady = true;
+        tryHideLoading();
+      }, undefined, (e) => { showLoadError('Dragon GLB', e); });
+
+      // ---------- particle spray trail ----------
+      const TRAIL_COUNT = 700;
+      const trailGeo = new THREE.BufferGeometry();
+      const trailPos = new Float32Array(TRAIL_COUNT * 3);
+      const trailSeed = new Float32Array(TRAIL_COUNT);
+      for (let i = 0; i < TRAIL_COUNT; i++) { trailSeed[i] = Math.random(); }
+      trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+      const trailMat = new THREE.PointsMaterial({
+        color: 0x9dff4d, size: 0.4, transparent: true, opacity: 0.85,
+        blending: THREE.AdditiveBlending, depthWrite: false
+      });
+      const trail = new THREE.Points(trailGeo, trailMat);
+      scene.add(trail);
+
+      // ---------- stars ----------
+      const starGeo = new THREE.BufferGeometry();
+      const starCount = 350;
+      const starPos = new Float32Array(starCount * 3);
+      for (let i = 0; i < starCount; i++) {
+        starPos[i * 3] = (Math.random() - 0.5) * 400;
+        starPos[i * 3 + 1] = Math.random() * 120 + 20;
+        starPos[i * 3 + 2] = (Math.random() - 0.5) * 400;
+      }
+      starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+      const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0x2c5a2f, size: 0.7, transparent: true, opacity: 0.5 }));
+      scene.add(stars);
+
+      // ---------- keyboard controls & state ----------
+      const keys = {
+        w: false, a: false, s: false, d: false,
+        ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false
+      };
+      window.addEventListener('keydown', (e) => {
+        const key = e.key.toLowerCase();
+        if (e.key in keys) keys[e.key] = true;
+        if (key in keys) keys[key] = true;
+      });
+      window.addEventListener('keyup', (e) => {
+        const key = e.key.toLowerCase();
+        if (e.key in keys) keys[e.key] = false;
+        if (key in keys) keys[key] = false;
+      });
+
+      const boatState = {
+        x: 0,
+        z: 0,
+        speed: 0,
+        angle: 0,
+        maxSpeed: 1.4,
+        accel: 0.025,
+        decel: 0.97,
+        turnSpeed: 0.035
+      };
+
+      // ---------- animation loop ----------
+      const clock = new THREE.Clock();
+      const boatPath = { x: 0, z: 0 };
+
+      function animate() {
+        requestAnimationFrame(animate);
+        const dt = Math.min(clock.getDelta(), 0.05);
+        const t = clock.elapsedTime;
+
+        for (let i = 0; i < oceanMixers.length; i++) {
+          const item = oceanMixers[i];
+          if (boat) {
+            const dist = item.tile.position.distanceTo(boat.position);
+            // Distance check: only update animation mixers of tiles closer than 135 units to optimize performance
+            if (dist < 135) {
+              item.mixer.update(dt);
+            }
+          } else {
+            item.mixer.update(dt);
+          }
+        }
+
+        if (dragonMixer) {
+          dragonMixer.update(dt);
+        }
+
+        if (boat) {
+          // Update physics based on keyboard inputs
+          const forward = keys.w || keys.ArrowUp;
+          const backward = keys.s || keys.ArrowDown;
+          const left = keys.a || keys.ArrowLeft;
+          const right = keys.d || keys.ArrowRight;
+
+          if (forward) {
+            boatState.speed = Math.min(boatState.speed + boatState.accel, boatState.maxSpeed);
+          } else if (backward) {
+            boatState.speed = Math.max(boatState.speed - boatState.accel, -boatState.maxSpeed * 0.5);
+          } else {
+            boatState.speed *= boatState.decel;
+          }
+
+          if (left) {
+            boatState.angle += boatState.turnSpeed;
+          }
+          if (right) {
+            boatState.angle -= boatState.turnSpeed;
+          }
+
+          // Update position (moving along -Z is forward in standard orientation)
+          boatState.x -= Math.sin(boatState.angle) * boatState.speed;
+          boatState.z -= Math.cos(boatState.angle) * boatState.speed;
+
+          // Collision detection with lighthouse
+          if (lighthouseReady && lighthouse) {
+            const dx = boatState.x - lighthouse.position.x;
+            const dz = boatState.z - lighthouse.position.z;
+            const dist = Math.sqrt(dx * dx + dz * dz);
+            const minLighthouseDist = 20; // Collision radius around the lighthouse
+            if (dist < minLighthouseDist) {
+              const angle = Math.atan2(dx, dz);
+              boatState.x = lighthouse.position.x + Math.sin(angle) * minLighthouseDist;
+              boatState.z = lighthouse.position.z + Math.cos(angle) * minLighthouseDist;
+              boatState.speed *= 0.25; // bounce/slow down
+            }
+          }
+
+          // Allow infinite movement (extremely large boundary clamp to prevent float overflows)
+          const bound = 5000;
+          boatState.x = Math.max(-bound, Math.min(bound, boatState.x));
+          boatState.z = Math.max(-bound, Math.min(bound, boatState.z));
+
+          boat.position.x = boatState.x;
+          boat.position.z = boatState.z;
+
+          // Gentle bobbing on the water surface
+          const bob = Math.sin(t * 0.9) * 0.25;
+          boat.position.y = 5.0 + bob;
+
+          // Gentle wave tilt (halved for a smoother ride)
+          boat.rotation.z = Math.sin(t * 0.7) * 0.02;
+          boat.rotation.x = Math.sin(t * 0.55 + 1.3) * 0.015;
+
+          // Rotate boat to face its movement direction (plus Math.PI offset to correct bow alignment)
+          boat.rotation.y = boatState.angle + Math.PI;
+
+          // Infinite scrolling ocean tiles around the boat (5x5 grid)
+          if (oceanGroup.children.length === 25) {
+            const tileX = Math.round(boat.position.x / oceanSize.x);
+            const tileZ = Math.round(boat.position.z / oceanSize.z);
+
+            let tileIdx = 0;
+            for (let ix = -2; ix <= 2; ix++) {
+              for (let iz = -2; iz <= 2; iz++) {
+                const tile = oceanGroup.children[tileIdx++];
+                tile.position.x = (tileX + ix) * oceanSize.x;
+                tile.position.z = (tileZ + iz) * oceanSize.z;
+                tile.position.y = -2; // Keep consistent Y height
+              }
+            }
+          }
+
+          // Center the background stars around the boat so they look infinitely distant
+          if (stars) {
+            stars.position.x = boat.position.x;
+            stars.position.z = boat.position.z;
+          }
+
+          // Keep hexagon cloud centered on boat
+          if (instancedHex) {
+            instancedHex.position.x = boat.position.x;
+            instancedHex.position.z = boat.position.z;
+          }
+
+          // trail particles behind the boat
+          const heading = boatState.angle;
+          const tp = trail.geometry.attributes.position.array;
+          for (let i = 0; i < TRAIL_COUNT; i++) {
+            const seed = trailSeed[i];
+            const life = (t * 0.7 + seed * 10) % 10;
+            const spread = life * 1.8;
+            const side = (i % 2 === 0 ? 1 : -1) * (0.4 + seed * 2.4);
+            const backX = Math.sin(heading), backZ = Math.cos(heading);
+            const sideX = -Math.cos(heading), sideZ = Math.sin(heading);
+            const px = boat.position.x + backX * (3 + spread * 2.4) + sideX * side * (spread * 0.3);
+            const pz = boat.position.z + backZ * (3 + spread * 2.4) + sideZ * side * (spread * 0.3);
+            const py = boat.position.y - 1.2 + Math.sin(seed * 80 + t * 3) * 0.15;
+            tp[i * 3] = px; tp[i * 3 + 1] = py; tp[i * 3 + 2] = pz;
+          }
+          trail.geometry.attributes.position.needsUpdate = true;
+          trailMat.opacity = 0.55 + Math.sin(t * 3) * 0.15;
+
+        }
+
+        // Third-person camera behavior (smooth follow from behind)
+        if (boat) {
+          const totalYaw = boatState.angle + camYaw;
+          const distance = 40; // Follow distance
+          const height = distance * Math.sin(camPitch);
+          const horizontalDist = distance * Math.cos(camPitch);
+
+          const targetCamX = boat.position.x + Math.sin(totalYaw) * horizontalDist;
+          const targetCamZ = boat.position.z + Math.cos(totalYaw) * horizontalDist;
+          const targetCamY = boat.position.y + height;
+
+          // Smooth camera interpolation
+          camera.position.lerp(new THREE.Vector3(targetCamX, targetCamY, targetCamZ), 0.1);
+
+          // Look slightly above the boat for a better game-like view
+          camera.lookAt(boat.position.x, boat.position.y + 2.5, boat.position.z);
+        }
+
+        if (beamPivot) {
+          beamPivot.rotation.y += dt * 0.45; // Rotate beam at a steady speed independent of framerate
+        }
+
+        // Animate floating hexagons: slow drift + individual sine bobbing
+        if (instancedHex) {
+          const hexT = t;
+          for (let i = 0; i < HEX_COUNT; i++) {
+            const { bx, by, bz, phase } = hexBasePos[i];
+            dummy.position.set(
+              bx + Math.sin(hexT * 0.07 + phase) * 6,
+              by + Math.sin(hexT * 0.13 + phase * 1.7) * 4,
+              bz + Math.cos(hexT * 0.09 + phase * 0.8) * 6
+            );
+            dummy.rotation.x = phase + hexT * 0.04;
+            dummy.rotation.y = phase * 1.3 + hexT * 0.06;
+            dummy.rotation.z = phase * 0.7 + hexT * 0.03;
+            const scale = (Math.sin(phase + hexT * 0.05) * 0.5 + 1.5) * 4.0 + (i % 3) * 1.5;
+            dummy.scale.setScalar(scale);
+            dummy.updateMatrix();
+            instancedHex.setMatrixAt(i, dummy.matrix);
+          }
+          instancedHex.instanceMatrix.needsUpdate = true;
+        }
+
+        // Linear back-and-forth flight path for the dragon
+        if (dragonReady && dragon) {
+          const centerX = lighthouse ? lighthouse.position.x : 0;
+          const centerZ = lighthouse ? lighthouse.position.z - 10 : -150; // Fly close to the lighthouse and player
+
+          const cycle = t * 0.16; // Flight speed
+          const dx = centerX + Math.sin(cycle) * 170; // Fly from x = -170 to x = 170
+          const dz = centerZ; // Fixed Z coordinate
+          const dy = 28 + Math.sin(t * 0.8) * 3; // Slight vertical bobbing
+
+          dragon.position.set(dx, dy, dz);
+
+          // Determine movement direction (derivative of sin is cos)
+          const movingRight = Math.cos(cycle) >= 0;
+
+          // Target rotation: Since the mesh naturally faces +Z:
+          // Rotate Math.PI/2 (90 deg) to face +X (right), or -Math.PI/2 (-90 deg) to face -X (left)
+          const targetRotY = movingRight ? Math.PI / 2 : -Math.PI / 2;
+
+          // Smoothly interpolate the Y rotation to make a nice 180-degree turn at the edges
+          let diff = targetRotY - dragon.rotation.y;
+          diff = Math.atan2(Math.sin(diff), Math.cos(diff)); // Normalize difference to [-PI, PI]
+          dragon.rotation.y += diff * 0.08;
+        }
+
+        composer.render();
+      }
+      animate();
+
+      window.addEventListener('resize', () => {
+        camera.aspect = W() / H();
+        camera.updateProjectionMatrix();
+        renderer.setSize(W(), H());
+        composer.setSize(W(), H());
+      });
+    })();
+  </script>
+</body>
+
+</html>
